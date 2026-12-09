@@ -9,6 +9,7 @@ resource "aws_ecs_cluster" "main" {
 resource "aws_ecr_repository" "backend" {
   name                 = "${var.project_name}-backend"
   image_tag_mutability = "MUTABLE"
+  force_delete         = false
 
   image_scanning_configuration {
     scan_on_push = true
@@ -40,7 +41,7 @@ resource "aws_ecs_task_definition" "backend" {
   container_definitions = jsonencode([
     {
       name      = "backend"
-      image     = "${aws_ecr_repository.backend.repository_url}:dev"
+      image     = var.backend_image_digest == null ? "${aws_ecr_repository.backend.repository_url}:dev" : "${aws_ecr_repository.backend.repository_url}@${var.backend_image_digest}"
       essential = true
       environment = var.database_secret_arn != null ? [
         {
@@ -92,7 +93,7 @@ resource "aws_ecs_task_definition" "backend" {
 
         options = {
           awslogs-group         = aws_cloudwatch_log_group.backend.name
-          awslogs-region        = data.aws_region.current.region
+          awslogs-region        = var.aws_region
           awslogs-stream-prefix = "backend"
         }
       }
@@ -164,10 +165,16 @@ resource "aws_ecs_service" "backend" {
   task_definition = aws_ecs_task_definition.backend.arn
   desired_count   = 2
   launch_type     = "FARGATE"
+
+  enable_execute_command = true
+
   deployment_circuit_breaker {
     enable   = true
     rollback = true
   }
+
+
+
 
   network_configuration {
     subnets          = values(var.private_subnet_ids)

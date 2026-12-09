@@ -102,3 +102,26 @@ resource "aws_iam_role_policy" "ecs_bedrock_invoke" {
     ]
   })
 }
+resource "aws_iam_role_policy" "ecs_exec" {
+  name = "${var.project_name}-ecs-exec"
+  role = aws_iam_role.ecs_task.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+
+    Statement = [
+      {
+        Effect = "Allow"
+
+        Action = [
+          "ssmmessages:CreateControlChannel",
+          "ssmmessages:CreateDataChannel",
+          "ssmmessages:OpenControlChannel",
+          "ssmmessages:OpenDataChannel"
+        ]
+
+        Resource = "*"
+      }
+    ]
+  })
+}

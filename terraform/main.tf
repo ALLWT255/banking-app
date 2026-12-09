@@ -40,7 +40,8 @@ module "iam" {
 }
 
 module "compute" {
-  source = "./modules/compute"
+  source     = "./modules/compute"
+  aws_region = "us-east-1"
 
   depends_on = [
     module.iam,
@@ -50,7 +51,8 @@ module "compute" {
 
   enable_dev_http_listener = var.enable_dev_http_listener
 
-  project_name = var.project_name
+  project_name         = var.project_name
+  backend_image_digest = var.backend_image_digest
 
   vpc_id                = module.vpc.vpc_id
   public_subnet_ids     = module.vpc.public_subnet_ids
@@ -68,4 +70,11 @@ module "compute" {
   database_secret_arn = var.enable_database ? module.database[0].database_master_secret_arn : null
 
   jwt_secret_arn = var.jwt_secret_arn
+}
+module "monitoring" {
+  source = "./modules/monitoring"
+
+  alb_arn_suffix          = module.compute.alb_arn_suffix
+  target_group_arn_suffix = module.compute.target_group_arn_suffix
+  alert_email             = var.alert_email
 }
