@@ -37,3 +37,20 @@ variable "jwt_secret_arn" {
   type        = string
   default     = null
 }
+
+variable "backend_image_digest" {
+  description = "Optional SHA-256 digest for the backend image; unset uses the dev tag"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.backend_image_digest == null || can(regex("^sha256:[0-9a-f]{64}$", var.backend_image_digest))
+    error_message = "backend_image_digest must be null or a sha256 digest with 64 lowercase hexadecimal characters."
+  }
+}
+
+variable "alert_email" {
+  description = "Email address that receives banking infrastructure alerts"
+  type        = string
+  sensitive   = true
+}

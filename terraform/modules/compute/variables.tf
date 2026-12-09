@@ -18,6 +18,13 @@ variable "backend_port" {
   type        = number
   default     = 8000
 }
+
+variable "backend_image_digest" {
+  description = "Optional SHA-256 digest for the backend image"
+  type        = string
+  default     = null
+}
+
 variable "ecs_execution_role_arn" {
   description = "IAM role ARN used by ECS to pull images and send logs"
   type        = string
@@ -79,4 +86,8 @@ variable "jwt_secret_arn" {
   description = "ARN of the JWT signing secret for the ECS backend"
   type        = string
   default     = null
+}
+variable "aws_region" {
+  description = "AWS region used by the backend CloudWatch Logs configuration"
+  type        = string
 }
