@@ -1,0 +1,24 @@
+name: AWS OIDC check
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify-aws-role:
+    name: Verify AWS role
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_OIDC_ROLE_ARN }}
+          aws-region: us-east-1
+          role-session-name: banking-oidc-check
+          role-duration-seconds: 900
+      - name: Verify assumed role
+        run: aws sts get-caller-identity --query Arn --output text
