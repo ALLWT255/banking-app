@@ -162,6 +162,39 @@ jobs:
             exit 1
           fi
 
+          if ! terraform show -json "$plan_file" 2>>"$show_log" |
+            jq -er '
+              def label:
+                if . == ["create", "delete"] or . == ["delete", "create"] then "replace"
+                elif (index("create") != null) then "create"
+                elif (index("delete") != null) then "delete"
+                elif (index("update") != null) then "update"
+                else empty
+                end;
+
+              (
+                [
+                  "### Changed Terraform resources",
+                  "",
+                  "| Resource address | Planned action |",
+                  "|---|---|"
+                ]
+                +
+                [
+                  .resource_changes[]?
+                  | select(.change.actions | length > 0)
+                  | select(.change.actions != ["no-op"])
+                  | (.change.actions | label) as $label
+                  | select($label != null)
+                  | "| " + .address + " | " + $label + " |"
+                ]
+              )
+              | join("\n")
+            ' >>"$GITHUB_STEP_SUMMARY" 2>>"$show_log"; then
+            echo "::error::Terraform changed-resource summary generation failed; raw output is withheld."
+            exit 1
+          fi
+
       - name: Report sanitized failure
         if: failure()
         shell: bash
