@@ -1,0 +1,164 @@
+name: Dev Terraform plan
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_digest:
+        description: Full sha256 image digest to plan for
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  dev-terraform-plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: 1.15.2
+          terraform_wrapper: false
+
+      - name: Validate image digest
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ inputs.image_digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::image_digest must be sha256: followed by 64 lowercase hexadecimal characters."
+            exit 1
+          fi
+
+      - name: Prepare development variable file
+        shell: bash
+        env:
+          TF_DEV_CONFIG_JSON: ${{ vars.TF_DEV_CONFIG_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          config_file="$RUNNER_TEMP/dev-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfvars.json"
+          if [[ -z "${TF_DEV_CONFIG_JSON:-}" ]]; then
+            echo "::error::TF_DEV_CONFIG_JSON is required."
+            exit 1
+          fi
+          printf '%s' "$TF_DEV_CONFIG_JSON" > "$config_file"
+          if ! jq -e '
+            if type == "object" then
+              (has("alert_email") | not) and (has("backend_image_digest") | not)
+            else
+              false
+            end
+          ' "$config_file" >/dev/null 2>&1; then
+            echo "::error::TF_DEV_CONFIG_JSON must be a JSON object and omit alert_email and backend_image_digest."
+            exit 1
+          fi
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_TERRAFORM_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: banking-dev-terraform-plan
+          role-duration-seconds: 900
+          mask-aws-account-id: true
+
+      - name: Initialize backend and create private plan
+        shell: bash
+        working-directory: terraform
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+          TF_STATE_KEY: ${{ vars.TF_STATE_KEY }}
+          TF_VAR_alert_email: ${{ secrets.TF_DEV_ALERT_EMAIL }}
+          TF_VAR_backend_image_digest: ${{ inputs.image_digest }}
+        run: |
+          set -Eeuo pipefail
+          umask 077
+
+          config_file="$RUNNER_TEMP/dev-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfvars.json"
+          plan_file="$RUNNER_TEMP/dev-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfplan"
+          init_log="$RUNNER_TEMP/dev-init-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
+          plan_log="$RUNNER_TEMP/dev-plan-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
+          show_log="$RUNNER_TEMP/dev-show-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
+
+          if [[ -z "${AWS_REGION:-}" || -z "${TF_STATE_BUCKET:-}" || -z "${TF_STATE_KEY:-}" ]]; then
+            echo "::error::Required S3 backend configuration is missing."
+            exit 1
+          fi
+          if [[ -z "${TF_VAR_alert_email:-}" ]]; then
+            echo "::error::The TF_DEV_ALERT_EMAIL secret is required."
+            exit 1
+          fi
+
+          if ! terraform init -input=false \
+            -backend-config="bucket=${TF_STATE_BUCKET}" \
+            -backend-config="key=${TF_STATE_KEY}" \
+            -backend-config="region=${AWS_REGION}" \
+            -backend-config="use_lockfile=true" \
+            >"$init_log" 2>&1; then
+            echo "::error::Terraform backend initialization failed; raw output is withheld."
+            exit 1
+          fi
+
+          set +e
+          terraform plan -input=false -no-color -lock-timeout=5m -detailed-exitcode \
+            -var-file="$config_file" \
+            -out="$plan_file" \
+            >"$plan_log" 2>&1
+          plan_exit_code=$?
+          set -e
+
+          case "$plan_exit_code" in
+            0|2) ;;
+            *)
+              echo "::error::Terraform plan failed (exit code ${plan_exit_code}); raw output is withheld."
+              exit 1
+              ;;
+          esac
+
+          if ! terraform show -json "$plan_file" 2>>"$show_log" |
+            jq -er '
+              [.resource_changes[]?.change.actions] as $actions
+              | {
+                  add: ($actions | map(select(index("create") != null)) | length),
+                  change: ($actions | map(select(index("update") != null)) | length),
+                  destroy: ($actions | map(select(index("delete") != null)) | length)
+                }
+              | "### Proposed resource actions\n\n- Add: \(.add)\n- Change: \(.change)\n- Destroy: \(.destroy)"
+            ' >>"$GITHUB_STEP_SUMMARY" 2>>"$show_log"; then
+            echo "::error::Terraform action summary generation failed; raw output is withheld."
+            exit 1
+          fi
+
+      - name: Report sanitized failure
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "### Dev Terraform plan failed"
+            echo
+            echo "A workflow step failed. Terraform plans, configuration, and raw logs are withheld and were not uploaded."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Dev Terraform plan failed; sensitive output is withheld."
+
+      - name: Remove temporary Terraform files
+        if: always()
+        shell: bash
+        run: |
+          rm -f \
+            "$RUNNER_TEMP/dev-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfvars.json" \
+            "$RUNNER_TEMP/dev-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.tfplan" \
+            "$RUNNER_TEMP/dev-init-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log" \
+            "$RUNNER_TEMP/dev-plan-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log" \
+            "$RUNNER_TEMP/dev-show-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.log"
