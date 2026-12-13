@@ -164,7 +164,7 @@ jobs:
 
           if ! terraform show -json "$plan_file" 2>>"$show_log" |
             jq -er '
-              def label:
+              def planned_action:
                 if . == ["create", "delete"] or . == ["delete", "create"] then "replace"
                 elif (index("create") != null) then "create"
                 elif (index("delete") != null) then "delete"
@@ -184,9 +184,9 @@ jobs:
                   .resource_changes[]?
                   | select(.change.actions | length > 0)
                   | select(.change.actions != ["no-op"])
-                  | (.change.actions | label) as $label
-                  | select($label != null)
-                  | "| " + .address + " | " + $label + " |"
+                  | (.change.actions | planned_action) as $action_label
+                  | select($action_label != null)
+                  | "| " + .address + " | " + $action_label + " |"
                 ]
               )
               | join("\n")
