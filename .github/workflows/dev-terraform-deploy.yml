@@ -129,27 +129,48 @@ jobs:
           case "$plan_exit_code" in
             0|2) ;;
             *)
-              if grep -Eiq 'not authorized to perform:' "$plan_log"; then
-                denied_action=""
+              diagnostic_category="unclassified"
+              denied_action=""
+              if grep -Eiq 'not authorized to perform:|AccessDenied(Exception)?|UnauthorizedOperation' "$plan_log"; then
+                diagnostic_category="aws_authorization"
                 while IFS= read -r line || [[ -n "$line" ]]; do
                   if [[ "$line" =~ [Nn]ot[[:space:]]+[Aa]uthorized[[:space:]]+to[[:space:]]+perform:[[:space:]]*([a-z0-9]+(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9]*) ]]; then
                     denied_action="${BASH_REMATCH[1]}"
                     break
                   fi
                 done < "$plan_log"
-
-                if [[ "$denied_action" =~ ^[a-z0-9]+(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9]*$ ]]; then
-                  echo "::error::Diagnostic: AWS access denied (IAM action: ${denied_action})."
-                else
-                  echo "::error::Diagnostic: AWS access denied."
-                fi
               elif grep -Eiq 'Error acquiring the state lock|Error releasing the state lock|state lock.*(held|failed|acquir)' "$plan_log"; then
-                echo "::error::Diagnostic: State lock failure."
+                diagnostic_category="state_lock"
               elif grep -Eiq 'No value for required variable|The root module input variable .* is not set|Invalid value for input variable|Invalid value for variable|Required variable .* not set' "$plan_log"; then
-                echo "::error::Diagnostic: Invalid or missing Terraform input."
-              else
-                echo "::error::Diagnostic: Unclassified Terraform plan error."
+                diagnostic_category="invalid_input"
+              elif grep -Eiq 'operation error [^:]+:|context deadline exceeded|i/o timeout|connection reset by peer|TLS handshake timeout|request canceled|status code: [45][0-9][0-9]|Throttl|ServiceUnavailable|InternalFailure|plugin did not respond' "$plan_log"; then
+                diagnostic_category="provider_api"
               fi
+
+              case "$diagnostic_category" in
+                aws_authorization)
+                  if [[ "$denied_action" =~ ^[a-z0-9]+(-[a-z0-9]+)*:[A-Za-z][A-Za-z0-9]*$ ]]; then
+                    echo "::error::Diagnostic: AWS access denied (IAM action: ${denied_action})."
+                  else
+                    echo "::error::Diagnostic: AWS access denied."
+                  fi
+                  ;;
+                state_lock)
+                  echo "::error::Diagnostic: State lock failure."
+                  ;;
+                invalid_input)
+                  echo "::error::Diagnostic: Invalid or missing Terraform input."
+                  ;;
+                provider_api)
+                  echo "::error::Diagnostic: Provider or remote API failure."
+                  ;;
+                unclassified)
+                  echo "::error::Diagnostic: Unclassified Terraform plan error."
+                  ;;
+                *)
+                  echo "::error::Diagnostic: Unclassified Terraform plan error."
+                  ;;
+              esac
               echo "::error::Terraform plan failed (exit code ${plan_exit_code}); raw output is withheld."
               exit 1
               ;;
