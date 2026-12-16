@@ -108,7 +108,7 @@ jobs:
             exit 1
           fi
 
-          if ! terraform init -input=false -lockfile=readonly \
+          if ! terraform init -input=false \
             -backend-config="bucket=${TF_STATE_BUCKET}" \
             -backend-config="key=${TF_STATE_KEY}" \
             -backend-config="region=${AWS_REGION}" \
