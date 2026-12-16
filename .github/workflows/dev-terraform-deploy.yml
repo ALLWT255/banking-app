@@ -7,6 +7,11 @@ on:
         description: Full sha256 image digest to deploy
         required: true
         type: string
+      capture_apply_diagnostics:
+        description: Encrypt and upload apply diagnostics if the apply fails
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -308,10 +313,12 @@ jobs:
           mask-aws-account-id: true
 
       - name: Apply the approved plan
+        id: apply
         working-directory: terraform
         shell: bash
         env:
           ARTIFACT: ${{ needs.plan.outputs.artifact }}
+          CAPTURE_APPLY_DIAGNOSTICS: ${{ inputs.capture_apply_diagnostics }}
           CHECKSUM: ${{ needs.plan.outputs.checksum }}
           PRIVATE_KEY: ${{ secrets.TF_DEV_PLAN_PRIVATE_KEY }}
           RECIPIENT_CERT: ${{ vars.TF_DEV_PLAN_RECIPIENT_CERT }}
@@ -365,10 +372,50 @@ jobs:
               echo "::error::Diagnostic: Unclassified Terraform apply failure."
             fi
             unset diagnostic_summaries
+            if [[ "$CAPTURE_APPLY_DIAGNOSTICS" == "true" ]]; then
+              if ! jq -cs '
+                [
+                  .[]
+                  | select(.type == "diagnostic" and .diagnostic.severity == "error")
+                  | {
+                      summary: (.diagnostic.summary? // ""),
+                      detail: (.diagnostic.detail? // "")
+                    }
+                ]
+              ' "$work/apply.jsonl" >"$work/error-diagnostics.json" 2>/dev/null; then
+                echo "::error::Failed to prepare encrypted apply diagnostics."
+                exit 1
+              fi
+              if ! jq -n \
+                --slurpfile diagnostics "$work/error-diagnostics.json" \
+                --rawfile stderr "$work/apply.stderr.log" \
+                '{error_diagnostics: $diagnostics[0], stderr: $stderr}' \
+                >"$work/apply-diagnostics.json" 2>/dev/null; then
+                echo "::error::Failed to prepare encrypted apply diagnostics."
+                exit 1
+              fi
+              diagnostics_artifact="apply-diagnostics-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+              if ! openssl cms -encrypt -binary -aes-256-gcm -outform DER \
+                -in "$work/apply-diagnostics.json" \
+                -out "$RUNNER_TEMP/$diagnostics_artifact.cms" "$work/cert.pem" 2>/dev/null; then
+                echo "::error::Failed to encrypt apply diagnostics."
+                exit 1
+              fi
+              printf 'diagnostics_artifact=%s\n' "$diagnostics_artifact" >> "$GITHUB_OUTPUT"
+            fi
             echo "::error::Apply failed. Check dev state and generate a fresh plan before retrying."
             exit 1
           fi
           echo 'Terraform applied the approved plan.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload encrypted apply diagnostics
+        if: ${{ always() && inputs.capture_apply_diagnostics && steps.apply.outputs.diagnostics_artifact != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ steps.apply.outputs.diagnostics_artifact }}
+          path: ${{ runner.temp }}/${{ steps.apply.outputs.diagnostics_artifact }}.cms
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Verify ECS rollout and API readiness
         shell: bash
