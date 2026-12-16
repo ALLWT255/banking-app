@@ -338,6 +338,17 @@ jobs:
             exit 1
           fi
           if ! terraform apply -input=false -lock-timeout=5m "$work/approved.tfplan" >"$work/apply.log" 2>&1; then
+            if grep -Eiq 'Saved plan is stale|given plan file can no longer be applied' "$work/apply.log"; then
+              echo "::error::Diagnostic: Saved Terraform plan is stale."
+            elif grep -Eiq 'Inconsistent dependency lock file' "$work/apply.log"; then
+              echo "::error::Diagnostic: Terraform dependency lockfile is inconsistent."
+            elif grep -Eiq 'Error acquiring the state lock|Error releasing the state lock|state lock.*(held|failed|acquir)' "$work/apply.log"; then
+              echo "::error::Diagnostic: Terraform state lock failure."
+            elif grep -Eiq 'not authorized to perform:|AccessDenied(Exception)?|UnauthorizedOperation' "$work/apply.log"; then
+              echo "::error::Diagnostic: AWS access denied."
+            else
+              echo "::error::Diagnostic: Unclassified Terraform apply failure."
+            fi
             echo "::error::Apply failed. Check dev state and generate a fresh plan before retrying."
             exit 1
           fi
